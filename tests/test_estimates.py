@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from pytidycensus.estimates import (
+    DataNotAvailableError,
     _add_breakdown_labels,
     get_estimates,
     get_estimates_variables,
@@ -384,3 +385,130 @@ class TestAddBreakdownLabels:
         # Should not add any label columns since SEX column doesn't exist
         assert "SEX_label" not in result.columns
         assert result.equals(df)
+
+
+# Minimal slice of sub-est{vintage}.csv: state, county and county subdivision rows,
+# plus a place row that must be ignored. Two Pennsylvania townships share a name.
+SUB_EST_CSV = """SUMLEV,STATE,COUNTY,PLACE,COUSUB,NAME,STNAME,POPESTIMATE2023
+040,50,000,00000,00000,Vermont,Vermont,647464
+050,50,001,00000,00000,Addison County,Vermont,37578
+061,50,001,00000,00325,Addison town,Vermont,1408
+061,50,003,00000,03175,Bennington town,Vermont,15380
+162,50,000,10675,00000,Burlington city,Vermont,44595
+050,42,049,00000,00000,Erie County,Pennsylvania,267689
+050,42,125,00000,00000,Washington County,Pennsylvania,209349
+061,42,049,00000,81424,Washington township,Pennsylvania,4432
+061,42,125,00000,81440,Washington township,Pennsylvania,3612
+050,48,201,00000,00000,Harris County,Texas,4835125"""
+
+
+class TestCountySubdivisionEstimates:
+    """County subdivision (SUMLEV 061) estimates from the sub-county CSV."""
+
+    def _mock(self, mock_requests_get):
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_response.text = SUB_EST_CSV
+        mock_requests_get.return_value = mock_response
+
+    @patch("pytidycensus.estimates.requests.get")
+    def test_county_subdivision_basic(self, mock_requests_get):
+        self._mock(mock_requests_get)
+        result = get_estimates(
+            geography="county subdivision", variables="POP", vintage=2023, year=2023
+        )
+
+        url = mock_requests_get.call_args[0][0]
+        assert url.endswith("/cities/totals/sub-est2023.csv")
+        assert sorted(result["GEOID"]) == [
+            "4204981424",
+            "4212581440",
+            "5000100325",
+            "5000303175",
+        ]
+        row = result[result["GEOID"] == "5000100325"].iloc[0]
+        assert row["POPESTIMATE2023"] == 1408
+
+    @patch("pytidycensus.estimates.requests.get")
+    def test_county_subdivision_name_includes_county(self, mock_requests_get):
+        """Repeated township names are told apart by county."""
+        self._mock(mock_requests_get)
+        result = get_estimates(
+            geography="county subdivision", state="PA", variables="POP", vintage=2023, year=2023
+        )
+        assert sorted(result["NAME"]) == [
+            "Washington township, Erie County, Pennsylvania",
+            "Washington township, Washington County, Pennsylvania",
+        ]
+
+    @patch("pytidycensus.estimates.requests.get")
+    def test_county_subdivision_state_and_county_filter(self, mock_requests_get):
+        self._mock(mock_requests_get)
+        result = get_estimates(
+            geography="county subdivision",
+            state="Vermont",
+            county="003",
+            variables="POP",
+            vintage=2023,
+            year=2023,
+        )
+        assert result["GEOID"].tolist() == ["5000303175"]
+
+    @patch("pytidycensus.estimates.requests.get")
+    def test_county_subdivision_state_without_estimates(self, mock_requests_get):
+        """States without functioning MCD governments (e.g. Texas) get a clear error."""
+        self._mock(mock_requests_get)
+        with pytest.raises(DataNotAvailableError, match="minor civil division"):
+            get_estimates(geography="county subdivision", state="TX", variables="POP", vintage=2023)
+
+    def test_county_subdivision_pre_2020_not_available(self):
+        with pytest.raises(DataNotAvailableError, match="2020"):
+            get_estimates(geography="county subdivision", state="VT", year=2019, vintage=2019)
+
+    def test_county_subdivision_breakdown_not_available(self):
+        with pytest.raises(DataNotAvailableError, match="breakdowns"):
+            get_estimates(geography="county subdivision", state="VT", breakdown=["SEX"], year=2023)
+
+    @patch("pytidycensus.estimates.requests.get")
+    @patch("pytidycensus.estimates.get_geography")
+    def test_county_subdivision_geometry(self, mock_get_geo, mock_requests_get):
+        self._mock(mock_requests_get)
+        mock_get_geo.return_value = gpd.GeoDataFrame(
+            {"GEOID": ["5000100325", "5000303175"], "geometry": [None, None]}
+        )
+        result = get_estimates(
+            geography="county subdivision",
+            state="VT",
+            variables="POP",
+            vintage=2023,
+            year=2023,
+            geometry=True,
+        )
+        assert mock_get_geo.call_args[1]["geography"] == "county subdivision"
+        assert isinstance(result, gpd.GeoDataFrame)
+        assert len(result) == 2
+
+
+def test_get_state_fips_full_name():
+    """Full state names resolve to FIPS (previously returned the uppercased name)."""
+    from pytidycensus.estimates import _get_state_fips
+
+    assert _get_state_fips("Vermont") == "50"
+    assert _get_state_fips("new york") == "36"
+    assert _get_state_fips("TX") == "48"
+    assert _get_state_fips(6) == "06"
+
+
+@pytest.mark.parametrize("bom", ["\ufeff", "\u00ef\u00bb\u00bf"])
+@patch("pytidycensus.estimates.requests.get")
+def test_csv_with_byte_order_mark(mock_requests_get, bom):
+    """A BOM before the header (as in sub-est2022.csv) must not hide the SUMLEV column."""
+    mock_response = Mock()
+    mock_response.status_code = 200
+    mock_response.text = bom + SUB_EST_CSV.replace("POPESTIMATE2023", "POPESTIMATE2022")
+    mock_requests_get.return_value = mock_response
+
+    result = get_estimates(
+        geography="county subdivision", state="VT", variables="POP", vintage=2022, year=2022
+    )
+    assert sorted(result["GEOID"]) == ["5000100325", "5000303175"]

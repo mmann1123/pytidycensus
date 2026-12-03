@@ -49,3 +49,29 @@ def test_integration_block_group_state_only_with_dict():
     assert len(df) > 500
     assert "pop" in df.columns
     assert df["GEOID"].str.len().eq(12).all()
+
+
+def test_integration_estimates_county_subdivision():
+    df = tc.get_estimates(geography="county subdivision", state="Vermont", vintage=2024)
+    assert len(df) > 200
+    assert df["GEOID"].str.len().eq(10).all()
+    assert df["NAME"].str.endswith(", Vermont").all()
+
+
+def test_integration_estimates_county_subdivision_geometry():
+    gdf = tc.get_estimates(
+        geography="county subdivision",
+        state="MA",
+        county="017",
+        vintage=2024,
+        geometry=True,
+    )
+    assert len(gdf) > 40  # Middlesex County, MA has 54 towns/cities
+    assert gdf.geometry.notna().all()
+
+
+def test_integration_estimates_county_subdivision_no_mcd_state():
+    from pytidycensus.estimates import DataNotAvailableError
+
+    with pytest.raises(DataNotAvailableError, match="minor civil division"):
+        tc.get_estimates(geography="county subdivision", state="TX", vintage=2024)

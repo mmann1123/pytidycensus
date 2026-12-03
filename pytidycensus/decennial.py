@@ -41,7 +41,7 @@ def get_decennial(
     Parameters
     ----------
     geography : str
-        The geography of your data (e.g., 'county', 'tract', 'block group').
+        The geography of your data (e.g., 'county', 'county subdivision', 'tract', 'block group').
     variables : str, list of str, or dict, optional
         Variable ID(s) to retrieve. Can be a single variable, list of variables,
         or dictionary mapping custom names to variable IDs. If not provided, must specify table.
