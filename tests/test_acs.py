@@ -766,6 +766,42 @@ class TestGetACSVariables:
 class TestDataProfileAndSubjectTables:
     """Test cases for Data Profile (DP) and Subject (S) table support."""
 
+    def test_block_group_restriction_dict_variables(self):
+        """DP/S codes passed as dict values are still blocked for block groups."""
+        with pytest.raises(ValueError, match="Block groups are not an available geography"):
+            get_acs(
+                geography="block group",
+                variables={"housing": "DP04_0047E"},
+                state="06",
+                county="001",
+                year=2022,
+                api_key="test",
+            )
+
+    def test_block_group_allowed_for_dict_variables(self):
+        """Dict variables with block group geography no longer raise AttributeError."""
+        with patch("pytidycensus.acs.CensusAPI") as mock_api_class, patch(
+            "pytidycensus.acs.process_census_data"
+        ) as mock_process, patch("pytidycensus.acs.add_margin_of_error") as mock_add_moe:
+            mock_api = Mock()
+            mock_api.get.return_value = []
+            mock_api_class.return_value = mock_api
+            mock_process.return_value = pd.DataFrame()
+            mock_add_moe.return_value = pd.DataFrame()
+
+            get_acs(
+                geography="block group",
+                variables={"total_pop": "B01001_001", "male": "B01001_002"},
+                state="06",
+                year=2022,
+                api_key="test",
+            )
+
+            call_kwargs = mock_api.get.call_args[1]
+            assert "B01001_001E" in call_kwargs["variables"]
+            assert "B01001_002E" in call_kwargs["variables"]
+            assert call_kwargs["geography"]["in"] == "state:06 county:*"
+
     def test_block_group_restriction_data_profile(self):
         """Test that Data Profile tables are blocked for block group geography."""
         with pytest.raises(ValueError, match="Block groups are not an available geography"):

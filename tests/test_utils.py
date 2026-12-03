@@ -181,10 +181,26 @@ class TestBuildGeographyParams:
     def test_build_block_group_params(self):
         """Test building parameters for block group geography."""
         params = build_geography_params("block group", state="TX")
-        assert params == {"for": "block group:*", "in": "state:48"}
+        assert params == {"for": "block group:*", "in": "state:48 county:*"}
 
         params = build_geography_params("block group", state="TX", county="201")
         assert params == {"for": "block group:*", "in": "state:48 county:201"}
+
+    def test_build_county_subdivision_params(self):
+        """Test building parameters for county subdivision geography."""
+        params = build_geography_params("county subdivision", state="MA")
+        assert params == {"for": "county subdivision:*", "in": "state:25"}
+
+        params = build_geography_params("county subdivision", state="MA", county="017")
+        assert params == {"for": "county subdivision:*", "in": "state:25 county:017"}
+
+        params = build_geography_params("county subdivision", state="MA", county=["017", "025"])
+        assert params == {"for": "county subdivision:*", "in": "state:25 county:017,025"}
+
+    def test_build_county_subdivision_params_requires_state(self):
+        """County subdivision without a state raises ValueError."""
+        with pytest.raises(ValueError, match="State must be specified"):
+            build_geography_params("county subdivision")
 
     def test_build_other_geography_params(self):
         """Test building parameters for other geography types."""
@@ -229,6 +245,20 @@ class TestProcessCensusData:
         assert "variable" in result.columns
         assert "estimate" in result.columns  # Updated to new column name
         assert result["variable"].nunique() == 2
+
+    def test_process_county_subdivision_geoid(self):
+        """GEOID for county subdivision is state + county + cousub (10 digits)."""
+        data = [
+            {
+                "NAME": "Addison town, Addison County, Vermont",
+                "B01001_001E": "1152",
+                "state": "50",
+                "county": "001",
+                "county subdivision": "00325",
+            }
+        ]
+        result = process_census_data(data, ["B01001_001E"], output="wide")
+        assert result["GEOID"].iloc[0] == "5000100325"
 
     def test_process_wide_format(self):
         """Test processing data in wide format."""
