@@ -9,6 +9,7 @@ from shapely.geometry import Point, Polygon
 from pytidycensus.geography import (
     get_block_group_boundaries,
     get_county_boundaries,
+    get_county_subdivision_boundaries,
     get_geography,
     get_state_boundaries,
     get_tract_boundaries,
@@ -201,6 +202,57 @@ class TestGetGeography:
 
         mock_county_subdivisions.assert_called_once_with(
             state="48", county="201", cb=True, year=2022
+        )
+        assert isinstance(result, gpd.GeoDataFrame)
+
+    @patch("pytidycensus.geography.pygris.county_subdivisions")
+    @patch("pytidycensus.geography.validate_state")
+    @patch("pytidycensus.geography.validate_county")
+    def test_get_geography_county_subdivision_multiple_counties(
+        self,
+        mock_validate_county,
+        mock_validate_state,
+        mock_county_subdivisions,
+        mock_geodataframe,
+    ):
+        """Multiple counties fetch the whole state, then filter by COUNTYFP."""
+        mock_validate_state.return_value = ["48"]
+        mock_validate_county.return_value = ["201", "113"]
+        cousub_gdf = mock_geodataframe.copy()
+        cousub_gdf["STATEFP"] = ["48", "48", "48"]
+        cousub_gdf["COUNTYFP"] = ["201", "113", "999"]
+        cousub_gdf["COUSUBFP"] = ["00100", "00200", "00300"]
+        mock_county_subdivisions.return_value = cousub_gdf
+
+        result = get_geography("county subdivision", state="TX", county=["201", "113"], year=2022)
+
+        mock_county_subdivisions.assert_called_once_with(
+            state="48", county=None, cb=True, year=2022
+        )
+        assert sorted(result["COUNTYFP"]) == ["113", "201"]
+
+    @patch("pytidycensus.geography.pygris.county_subdivisions")
+    @patch("pytidycensus.geography.validate_state")
+    def test_get_geography_county_subdivision_builds_geoid(
+        self, mock_validate_state, mock_county_subdivisions, mock_geodataframe
+    ):
+        """GEOID is built from STATEFP+COUNTYFP+COUSUB when pygris omits it."""
+        mock_validate_state.return_value = ["48"]
+        cousub_gdf = mock_geodataframe.drop(columns=["GEOID"])
+        cousub_gdf["COUSUB"] = ["00100", "00200", "00300"]
+        mock_county_subdivisions.return_value = cousub_gdf
+
+        result = get_geography("county subdivision", state="TX", year=2022)
+
+        assert "COUSUBFP" in result.columns
+        assert list(result["GEOID"]) == ["4820100100", "4811300200", "0603700300"]
+
+    @patch("pytidycensus.geography.get_geography")
+    def test_get_county_subdivision_boundaries(self, mock_get_geography):
+        """Convenience wrapper forwards to get_geography."""
+        get_county_subdivision_boundaries(state="VT", county="001", year=2021)
+        mock_get_geography.assert_called_once_with(
+            "county subdivision", year=2021, state="VT", county="001", cb=True
         )
 
     @patch("pytidycensus.geography.pygris.zctas")
