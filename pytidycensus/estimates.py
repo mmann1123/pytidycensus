@@ -11,7 +11,7 @@ import urllib3
 
 from .api import CensusAPI
 from .geography import get_geography
-from .utils import build_geography_params, process_census_data
+from .utils import build_geography_params, process_census_data, validate_state
 
 # Disable SSL warnings for Census site
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -48,7 +48,17 @@ SUPPORTED_GEOGRAPHIES = {
     "metropolitan statistical area/micropolitan statistical area",
     "combined statistical area",
     "place",
+    "county subdivision",
 }
+
+# Sub-county estimates for county subdivisions exist only for minor civil divisions
+# (functioning local governments), published in the 2020+ sub-est CSV files.
+COUSUB_NOT_AVAILABLE_MSG = (
+    "Population Estimates for county subdivisions are only published for minor civil "
+    "divisions (MCDs) that are functioning governments, mostly in New England, the "
+    "Mid-Atlantic and the Midwest. States with census county divisions (e.g., Texas, "
+    "California) have no county subdivision estimates; use get_acs() instead."
+)
 
 # Geography aliases
 GEOGRAPHY_ALIASES = {"metropolitan statistical area/micropolitan statistical area": "cbsa"}
@@ -379,6 +389,12 @@ def _validate_estimates_inputs(
 
         raise InvalidGeographyError(error_msg)
 
+    if geography_lower == "county subdivision" and actual_year < 2020:
+        raise DataNotAvailableError(
+            "County subdivision estimates are only available for 2020 and later "
+            f"(requested {actual_year}). Use get_acs() or get_decennial() for earlier years."
+        )
+
     # Validate variables
     if variables:
         valid_variables = _get_valid_variables_for_product(product or "population", actual_year)
@@ -652,6 +668,8 @@ def get_estimates(
         - 'metropolitan statistical area/micropolitan statistical area' (alias for cbsa)
         - 'combined statistical area' (Combined Statistical Areas)
         - 'place' (Incorporated places and Census designated places)
+        - 'county subdivision' (Minor civil divisions such as towns and townships;
+          2020+ only, and only in states where they are functioning governments)
     product : str, optional
         The data product. Options include:
         - 'population' (population totals)
@@ -937,7 +955,7 @@ def _get_estimates_from_csv(
                 csv_url = f"{base_url}/metro/totals/csa-est{vintage}.csv"
             else:
                 csv_url = f"{base_url}/metro/totals/csa-est{vintage}-alldata.csv"
-        elif geography == "place":
+        elif geography in ("place", "county subdivision"):
             csv_url = f"{base_url}/cities/totals/sub-est{vintage}.csv"
         else:
             raise ValueError(f"Geography '{geography}' not supported for CSV-based estimates")
@@ -986,6 +1004,10 @@ def _get_estimates_from_csv(
             )
     except Exception as e:
         raise APIError(f"Unexpected error downloading data from Census Bureau: {str(e)}")
+
+    # Some files (e.g. sub-est2022.csv) start with a UTF-8 byte-order mark, which
+    # otherwise ends up glued to the first column name ("\ufeffSUMLEV" / "ï»¿SUMLEV").
+    df.columns = df.columns.str.replace(r"^(\ufeff|ï»¿)", "", regex=True)
 
     # Process the CSV data
     df = _process_estimates_csv(
@@ -1071,8 +1093,8 @@ def _get_state_fips(state_input: Union[str, int]) -> str:
     elif state_str.isdigit():
         return state_str.zfill(2)
     else:
-        # Try to find by name (simplified)
-        return state_str
+        # Full state names ("Texas", "new york") via the shared validator
+        return validate_state(state_input)[0]
 
 
 def _get_estimates_from_api(
@@ -1176,6 +1198,9 @@ def _process_estimates_csv(
 
     # Filter by geographic selections
     result_df = _apply_geographic_filters(result_df, geography, state, county)
+
+    if geography == "county subdivision" and result_df.empty:
+        raise DataNotAvailableError(COUSUB_NOT_AVAILABLE_MSG)
 
     # Get requested variables
     result_df = _extract_variables(result_df, variables, year, vintage, time_series)
@@ -1326,6 +1351,34 @@ def _create_base_result(df: pd.DataFrame, geography: str) -> pd.DataFrame:
                 df_filtered["NAME"] = df_filtered["NAME"] + ", " + df_filtered["STNAME"]
         else:
             raise ValueError("Place data not available in this dataset")
+
+    elif geography == "county subdivision":
+        # Minor civil divisions (SUMLEV == 061)
+        if "SUMLEV" not in df.columns or "COUSUB" not in df.columns:
+            raise ValueError("County subdivision data not available in this dataset")
+
+        sumlev = df["SUMLEV"].astype(int)
+        df_filtered = df[sumlev == 61].copy()
+        state_fips = df_filtered["STATE"].astype(str).str.zfill(2)
+        county_fips = df_filtered["COUNTY"].astype(str).str.zfill(3)
+        df_filtered["GEOID"] = (
+            state_fips + county_fips + df_filtered["COUSUB"].astype(str).str.zfill(5)
+        )
+
+        # Town names repeat within a state (e.g. "Washington township" in PA), so
+        # include the county name, taken from the county rows of the same file.
+        counties = df[sumlev == 50]
+        county_names = dict(
+            zip(
+                counties["STATE"].astype(str).str.zfill(2)
+                + counties["COUNTY"].astype(str).str.zfill(3),
+                counties["NAME"],
+            )
+        )
+        county_name = (state_fips + county_fips).map(county_names)
+        df_filtered["NAME"] = (
+            df_filtered["NAME"] + county_name.radd(", ").fillna("") + ", " + df_filtered["STNAME"]
+        )
     else:
         raise ValueError(f"Unsupported geography: {geography}")
 
@@ -1345,7 +1398,7 @@ def _apply_geographic_filters(
     """Apply state and county filters to the DataFrame."""
 
     # Filter by state if specified
-    if state is not None and geography in ["county", "state", "place"]:
+    if state is not None and geography in ["county", "state", "place", "county subdivision"]:
         if isinstance(state, (str, int)):
             state = [state]
 
@@ -1353,13 +1406,10 @@ def _apply_geographic_filters(
         for s in state:
             state_fips.append(_get_state_fips(s))
 
-        if geography in ["state", "place"]:
-            df = df[df["GEOID"].str[:2].isin(state_fips)]
-        elif geography == "county":
-            df = df[df["GEOID"].str[:2].isin(state_fips)]
+        df = df[df["GEOID"].str[:2].isin(state_fips)]
 
     # Filter by county if specified
-    if county is not None and geography == "county":
+    if county is not None and geography in ["county", "county subdivision"]:
         if isinstance(county, (str, int)):
             county = [county]
 

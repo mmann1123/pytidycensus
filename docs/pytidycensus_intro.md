@@ -156,7 +156,7 @@ Here's a table of commonly used geographies:
 | `"division"` | Census division | | `get_acs()`, `get_decennial()`, `get_estimates()` |
 | `"state"` | State or equivalent | state | `get_acs()`, `get_decennial()`, `get_estimates()` |
 | `"county"` | County or equivalent | state, county | `get_acs()`, `get_decennial()`, `get_estimates()` |
-| `"county subdivision"` | County subdivision | **state**, county | `get_acs()`, `get_decennial()` |
+| `"county subdivision"` | County subdivision | **state**, county | `get_acs()`, `get_decennial()`, `get_estimates()` (2020+; only states where these are local governments, e.g. New England, NY, NJ, PA, much of the Midwest) |
 | `"tract"` | Census tract | **state**, county | `get_acs()`, `get_decennial()` |
 | `"block group"` | Census block group | **state**, county | `get_acs()` (2013-), `get_decennial()` |
 | `"block"` | Census block | **state**, **county** | `get_decennial()` |
